@@ -1,6 +1,6 @@
-﻿import React, { useState } from 'react';
+import React, { useState } from 'react';
 import { useAuth } from '../../context/AuthContext';
-import { CAREERS, YEARS, POPULAR_TAGS } from '../../data/careers';
+import { CAREERS, YEARS } from '../../data/careers';
 import { analyzeThesisSimilarity } from '../../data/napiKnowledge';
 import confetti from 'canvas-confetti';
 import { 
@@ -8,17 +8,14 @@ import {
   FileText, 
   Sparkles, 
   CheckCircle2, 
-  Plus, 
   X, 
-  AlertCircle, 
   Bot,
   Layers,
-  Save,
-  Tag
+  Save
 } from 'lucide-react';
 
 export const ProjectUploadForm = ({ onSuccess }) => {
-  const { addProject, projects, openNapi } = useAuth();
+  const { addProject, projects } = useAuth();
 
   const [title, setTitle] = useState('');
   const [career, setCareer] = useState(CAREERS[1]?.name || 'Ingeniería en Informática');
@@ -28,8 +25,6 @@ export const ProjectUploadForm = ({ onSuccess }) => {
   const [summary, setSummary] = useState('');
   const [methodology, setMethodology] = useState('');
   const [conclusions, setConclusions] = useState('');
-  const [tagInput, setTagInput] = useState('');
-  const [stackTags, setStackTags] = useState(['React', 'Node.js', 'PostgreSQL']);
   
   // Simulación de archivo PDF
   const [file, setFile] = useState(null);
@@ -40,18 +35,6 @@ export const ProjectUploadForm = ({ onSuccess }) => {
   // Análisis preventivo NAPI en vivo
   const [napiValidation, setNapiValidation] = useState(null);
   const [isValidatingWithNapi, setIsValidatingWithNapi] = useState(false);
-
-  const handleAddTag = (tagToAdd) => {
-    const trimmed = tagToAdd.trim();
-    if (trimmed && !stackTags.includes(trimmed)) {
-      setStackTags([...stackTags, trimmed]);
-      setTagInput('');
-    }
-  };
-
-  const handleRemoveTag = (tagToRemove) => {
-    setStackTags(stackTags.filter(t => t !== tagToRemove));
-  };
 
   const handleFileDrop = (e) => {
     e.preventDefault();
@@ -92,7 +75,7 @@ export const ProjectUploadForm = ({ onSuccess }) => {
     }
     setIsValidatingWithNapi(true);
     setTimeout(() => {
-      const result = analyzeThesisSimilarity(title, summary, stackTags.join(' '), projects);
+      const result = analyzeThesisSimilarity(title, summary, '', projects);
       setNapiValidation(result);
       setIsValidatingWithNapi(false);
     }, 500);
@@ -108,7 +91,7 @@ export const ProjectUploadForm = ({ onSuccess }) => {
     setIsSubmitting(true);
 
     // Calcular score con NAPI si no se evaluó
-    const finalNapi = napiValidation || analyzeThesisSimilarity(title, summary, stackTags.join(' '), projects);
+    const finalNapi = napiValidation || analyzeThesisSimilarity(title, summary, '', projects);
 
     setTimeout(() => {
       const newProject = {
@@ -120,7 +103,6 @@ export const ProjectUploadForm = ({ onSuccess }) => {
         summary,
         methodology: methodology || 'Metodología estructurada de investigación aplicada y prototipado.',
         conclusions: conclusions || 'Resultados validados satisfactoriamente según objetivos propuestos.',
-        stack: stackTags.length > 0 ? stackTags : ['Tecnología Aplicada'],
         originalityScore: finalNapi.originalityScore,
         status: 'Publicado',
         fileSize: file ? file.size : '7.5 MB',
@@ -327,72 +309,7 @@ export const ProjectUploadForm = ({ onSuccess }) => {
           </div>
         </div>
 
-        {/* Fila 6: Stack Tecnológico / Tags */}
-        <div className="space-y-2">
-          <label className="block text-xs font-bold text-slate-700 uppercase tracking-wider">
-            Stack Tecnológico & Herramientas Clave
-          </label>
-          
-          <div className="flex flex-wrap gap-2 mb-2">
-            {stackTags.map((tag) => (
-              <span
-                key={tag}
-                className="inline-flex items-center gap-1.5 px-3 py-1 bg-brand-blue-light text-brand-blue font-semibold text-xs rounded-lg border border-blue-200"
-              >
-                <Tag className="w-3 h-3" />
-                <span>{tag}</span>
-                <button
-                  type="button"
-                  onClick={() => handleRemoveTag(tag)}
-                  className="hover:text-red-500 transition-colors"
-                >
-                  <X className="w-3.5 h-3.5" />
-                </button>
-              </span>
-            ))}
-          </div>
-
-          <div className="flex gap-2">
-            <input
-              type="text"
-              value={tagInput}
-              onChange={(e) => setTagInput(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter') {
-                  e.preventDefault();
-                  handleAddTag(tagInput);
-                }
-              }}
-              placeholder="Escribe una tecnología (ej: Python, Docker, Flutter) y presiona Enter o Añadir..."
-              className="flex-1 px-4 py-2.5 bg-slate-50 border border-slate-300 rounded-xl text-xs text-slate-800 placeholder-slate-400 focus:outline-none focus:border-brand-blue focus:bg-white"
-            />
-            <button
-              type="button"
-              onClick={() => handleAddTag(tagInput)}
-              className="px-4 py-2.5 bg-slate-200 hover:bg-slate-300 text-slate-700 font-bold text-xs rounded-xl transition-colors flex items-center gap-1"
-            >
-              <Plus className="w-4 h-4" />
-              <span>Añadir</span>
-            </button>
-          </div>
-
-          {/* Sugerencias Rápidas de Tags */}
-          <div className="flex flex-wrap items-center gap-1.5 pt-1">
-            <span className="text-[11px] text-slate-400 font-medium">Sugerencias:</span>
-            {POPULAR_TAGS.slice(0, 8).map(tag => (
-              <button
-                key={tag}
-                type="button"
-                onClick={() => handleAddTag(tag)}
-                className="text-[11px] px-2 py-0.5 rounded-md bg-slate-100 text-slate-600 hover:bg-slate-200 transition-colors"
-              >
-                +{tag}
-              </button>
-            ))}
-          </div>
-        </div>
-
-        {/* Fila 7: Subida de PDF Simulado (Drag & Drop) */}
+        {/* Fila 6: Subida de PDF Simulado (Drag & Drop) */}
         <div className="space-y-2">
           <label className="block text-xs font-bold text-slate-700 uppercase tracking-wider">
             Documento de Tesis Completo (Formato PDF)

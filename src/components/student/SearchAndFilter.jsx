@@ -1,6 +1,6 @@
 import React from 'react';
-import { Search, Filter, X, Tag, Calendar, School, RotateCcw } from 'lucide-react';
-import { CAREERS, YEARS, POPULAR_TAGS } from '../../data/careers';
+import { Search, X, Calendar, School, RotateCcw } from 'lucide-react';
+import { CAREERS, YEARS } from '../../data/careers';
 
 export const SearchAndFilter = ({
   searchTerm,
@@ -9,12 +9,10 @@ export const SearchAndFilter = ({
   setSelectedCareer,
   selectedYear,
   setSelectedYear,
-  selectedTag,
-  setSelectedTag,
   totalResults,
   resetFilters
 }) => {
-  const hasActiveFilters = searchTerm || selectedCareer !== 'all' || selectedYear !== 'Todos' || selectedTag;
+  const hasActiveFilters = searchTerm || selectedCareer !== 'all' || selectedYear !== 'Todos';
 
   return (
     <div className="bg-brand-surface rounded-3xl p-6 border border-brand-border shadow-soft space-y-5">
@@ -80,53 +78,24 @@ export const SearchAndFilter = ({
 
       </div>
 
-      {/* Chips de Tecnologías Populares */}
-      <div className="space-y-2 pt-1 border-t border-slate-100">
-        <div className="flex items-center justify-between">
-          <span className="text-xs font-bold text-slate-500 uppercase tracking-wider flex items-center gap-1.5">
-            <Tag className="w-3.5 h-3.5 text-brand-cyan" />
-            Filtrar por Tecnología o Área:
-          </span>
-          {hasActiveFilters && (
-            <button
-              onClick={resetFilters}
-              className="text-xs text-brand-blue hover:underline font-semibold flex items-center gap-1"
-            >
-              <RotateCcw className="w-3 h-3" />
-              Limpiar filtros
-            </button>
-          )}
-        </div>
-
-        <div className="flex flex-wrap gap-2">
-          {POPULAR_TAGS.map((tag) => {
-            const isSelected = selectedTag === tag;
-            return (
-              <button
-                key={tag}
-                type="button"
-                onClick={() => setSelectedTag(isSelected ? '' : tag)}
-                className={`px-3 py-1 rounded-xl text-xs font-semibold transition-all ${
-                  isSelected
-                    ? 'bg-brand-blue text-white shadow-sm'
-                    : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
-                }`}
-              >
-                {tag}
-              </button>
-            );
-          })}
-        </div>
-      </div>
-
       {/* Contador de Resultados Activos */}
       <div className="flex items-center justify-between text-xs text-slate-500 pt-1">
         <span>
           Mostrando <strong className="text-slate-800">{totalResults}</strong> proyectos encontrados
         </span>
-        <span className="text-[11px] text-slate-400">
-          Visualización protegida • Sede Maipú
-        </span>
+        {hasActiveFilters ? (
+          <button
+            onClick={resetFilters}
+            className="text-xs text-brand-blue hover:underline font-semibold flex items-center gap-1"
+          >
+            <RotateCcw className="w-3 h-3" />
+            Limpiar filtros
+          </button>
+        ) : (
+          <span className="text-[11px] text-slate-400">
+            Visualización protegida • Sede Maipú
+          </span>
+        )}
       </div>
 
     </div>

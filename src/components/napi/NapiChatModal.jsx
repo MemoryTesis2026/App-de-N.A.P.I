@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { useAuth, API_BASE_URL } from '../../context/AuthContext';
+import { apiFetch } from '../../utils/apiClient';
 import { useTheme } from '../../context/ThemeContext';
 import { analyzeThesisSimilarity, QUICK_PROMPTS } from '../../data/napiKnowledge';
 import napiLogo from '../../assets/napi-logo.png';
@@ -10,8 +11,17 @@ import {
   RotateCcw,
   Copy,
   Check,
-  TrendingUp
+  TrendingUp,
+  Mic,
+  MicOff,
+  Volume2,
+  VolumeX
 } from 'lucide-react';
+import { Capacitor } from '@capacitor/core';
+import { SpeechRecognition } from '@capacitor-community/speech-recognition';
+import { TextToSpeech } from '@capacitor-community/text-to-speech';
+
+const VOICE_LANG = 'es-CL';
 
 const getSyncRole = (user) => {
   if (!user) return 'estudiante';
@@ -60,6 +70,208 @@ export const NapiChatModal = () => {
   const [copied, setCopied] = useState(null);
   const endRef = useRef(null);
   const loadedUserRef = useRef('');
+  const [listening, setListening] = useState(false);
+  const [speaking, setSpeaking] = useState(false);
+  const [voiceError, setVoiceError] = useState('');
+  const isNative = Capacitor.isNativePlatform();
+  const webRecRef = useRef(null);
+
+  const isRecordingRef = useRef(false); // interruptor manual ON/OFF
+  const inputRef = useRef('');
+  const baseTextRef = useRef('');
+  useEffect(() => { inputRef.current = input; }, [input]);
+
+  function apagarMicrofono() {
+    isRecordingRef.current = false;
+    setListening(false);
+    try { webRecRef.current?.abort(); } catch (e) {}
+    webRecRef.current = null;
+    if (isNative) {
+      try { SpeechRecognition.stop(); } catch (e) {}
+      try { SpeechRecognition.removeAllListeners(); } catch (e) {}
+    }
+  }
+
+  function detenerTodo() {
+    apagarMicrofono();
+    try { if (isNative) TextToSpeech.stop(); } catch (e) {}
+    try { window.speechSynthesis?.cancel(); } catch (e) {}
+    setSpeaking(false);
+  }
+
+  // Detener voz y micrófono al cerrar el modal / desmontar
+  useEffect(() => {
+    if (!isNapiOpen) detenerTodo();
+  }, [isNapiOpen]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  useEffect(() => () => { detenerTodo(); }, []); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const volcarTexto = (transcript) => {
+    const base = baseTextRef.current;
+    setInput((base ? base + ' ' : '') + transcript);
+  };
+
+  // Sesión nativa (se reinicia sola mientras el interruptor siga en ON)
+  const iniciarSesionNativa = async () => {
+    baseTextRef.current = inputRef.current.trim();
+    await SpeechRecognition.removeAllListeners();
+    await SpeechRecognition.addListener('partialResults', (data) => {
+      if (!isRecordingRef.current) return;
+      const text = data?.matches?.[0];
+      if (text) volcarTexto(text);
+    });
+    await SpeechRecognition.addListener('listeningState', (state) => {
+      // Si el motor se detiene solo (silencio) y el usuario no apagó, reanudar
+      if (state?.status === 'stopped' && isRecordingRef.current) {
+        setTimeout(() => {
+          if (isRecordingRef.current) iniciarSesionNativa().catch(() => apagarMicrofono());
+        }, 150);
+      }
+    });
+    await SpeechRecognition.start({
+      language: VOICE_LANG,
+      maxResults: 1,
+      partialResults: true,
+      popup: false
+    });
+  };
+
+  // Micrófono: interruptor manual ON/OFF (es-CL)
+  const iniciarDictadoVoz = async () => {
+    setVoiceError('');
+
+    // OFF inmediato (segundo toque)
+    if (isRecordingRef.current) {
+      apagarMicrofono();
+      return;
+    }
+
+    // ON inmediato (primer toque)
+    isRecordingRef.current = true;
+    setListening(true);
+
+    // Detener lectura en voz alta para no captar el audio del altavoz
+    try { if (isNative) TextToSpeech.stop(); else window.speechSynthesis?.cancel(); } catch (e) {}
+    setSpeaking(false);
+
+    if (isNative) {
+      try {
+        const { available } = await SpeechRecognition.available();
+        if (!available) {
+          setVoiceError('Reconocimiento de voz no disponible en este dispositivo.');
+          apagarMicrofono();
+          return;
+        }
+        const perm = await SpeechRecognition.requestPermissions();
+        if (perm.speechRecognition !== 'granted') {
+          setVoiceError('Permiso de micrófono denegado.');
+          apagarMicrofono();
+          return;
+        }
+        // El usuario pudo apagarlo mientras se pedían permisos
+        if (!isRecordingRef.current) return;
+        await iniciarSesionNativa();
+      } catch (err) {
+        console.warn('Error de reconocimiento de voz:', err);
+        setVoiceError('No se pudo usar el micrófono.');
+        apagarMicrofono();
+      }
+      return;
+    }
+
+    // Navegador web (respaldo)
+    const WebRec = window.SpeechRecognition || window.webkitSpeechRecognition;
+    if (!WebRec) {
+      setVoiceError('Tu navegador no soporta dictado por voz.');
+      apagarMicrofono();
+      return;
+    }
+    baseTextRef.current = inputRef.current.trim();
+    const crearSesionWeb = () => {
+      const rec = new WebRec();
+      rec.lang = VOICE_LANG;
+      rec.continuous = true;
+      rec.interimResults = true;
+      rec.onresult = (e) => {
+        let t = '';
+        for (let i = 0; i < e.results.length; i++) t += e.results[i][0].transcript;
+        volcarTexto(t);
+      };
+      rec.onerror = (e) => {
+        if (e.error === 'not-allowed' || e.error === 'service-not-allowed') {
+          setVoiceError('Permiso de micrófono denegado.');
+          apagarMicrofono();
+        }
+      };
+      rec.onend = () => {
+        // Solo reanuda si el usuario no lo apagó manualmente
+        if (isRecordingRef.current && webRecRef.current === rec) {
+          baseTextRef.current = inputRef.current.trim();
+          webRecRef.current = crearSesionWeb();
+        }
+      };
+      webRecRef.current = rec;
+      try { rec.start(); } catch (e) { apagarMicrofono(); }
+      return rec;
+    };
+    crearSesionWeb();
+  };
+
+  // Leer en voz alta la última respuesta de la IA (toggle)
+  const leerUltimaRespuestaIA = async () => {
+    setVoiceError('');
+    if (speaking) {
+      try { if (isNative) await TextToSpeech.stop(); } catch (e) {}
+      try { window.speechSynthesis?.cancel(); } catch (e) {}
+      setSpeaking(false);
+      return;
+    }
+    const last = [...messages].reverse().find((m) => m.sender === 'napi' && m.text);
+    if (!last) return;
+    const text = last.text
+      .replace(/<[^>]*>/g, '')
+      .replace(/[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}]/gu, '')
+      .replace(/[*_`#]/g, '')
+      .trim();
+    if (!text) return;
+
+    // Detener micrófono si estaba activo
+    if (listening) {
+      apagarMicrofono();
+      setListening(false);
+    }
+
+    setSpeaking(true);
+    try {
+      if (isNative) {
+        await TextToSpeech.speak({
+          text,
+          lang: VOICE_LANG,
+          rate: 1.0,
+          pitch: 1.0,
+          volume: 1.0,
+          category: 'playback',
+          queueStrategy: 0
+        });
+        setSpeaking(false);
+      } else if (window.speechSynthesis) {
+        const u = new SpeechSynthesisUtterance(text);
+        u.lang = VOICE_LANG;
+        u.volume = 1.0;
+        u.onend = () => setSpeaking(false);
+        u.onerror = () => setSpeaking(false);
+        window.speechSynthesis.cancel();
+        window.speechSynthesis.speak(u);
+      } else {
+        setSpeaking(false);
+        setVoiceError('Tu navegador no soporta texto a voz.');
+      }
+    } catch (err) {
+      console.warn('Error de texto a voz:', err);
+      setSpeaking(false);
+      setVoiceError('No se pudo reproducir la voz.');
+    }
+  };
 
   useEffect(() => {
     endRef.current?.scrollIntoView({ behavior: 'smooth' });
@@ -71,7 +283,7 @@ export const NapiChatModal = () => {
       if (!user || user.role === 'guest' || !user.email) return;
       const syncRole = getSyncRole(user);
       try {
-        await fetch(`${API_BASE_URL}/api/chat/message`, {
+        await apiFetch('/api/chat/message', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
@@ -108,8 +320,8 @@ export const NapiChatModal = () => {
           : null;
 
       const responses = await Promise.all([
-        fetch(primaryUrl).catch(() => null),
-        webSyncUrl ? fetch(webSyncUrl).catch(() => null) : Promise.resolve(null)
+        apiFetch(primaryUrl).catch(() => null),
+        webSyncUrl ? apiFetch(webSyncUrl).catch(() => null) : Promise.resolve(null)
       ]);
 
       const mergedMap = new Map();
@@ -221,7 +433,7 @@ export const NapiChatModal = () => {
 
       const requestAnalyze = async () => {
         try {
-          const res = await fetch(`${API_BASE_URL}/api/analyze`, {
+          const res = await apiFetch('/api/analyze', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({
@@ -276,7 +488,6 @@ export const NapiChatModal = () => {
                       .map((a) => a.trim())
                   : ['Estudiante INACAP'],
                 advisor: 'Prof. Sede Maipú',
-                stack: ['Repositorio Oficial'],
                 originalityScore: Math.max(0, 100 - simPct),
                 status: 'Publicado'
               };
@@ -356,12 +567,12 @@ export const NapiChatModal = () => {
       const syncRole = getSyncRole(user);
       try {
         await Promise.all([
-          fetch(
+          apiFetch(
             `${API_BASE_URL}/api/chat/history?email=${encodeURIComponent(user.email)}&role=${encodeURIComponent(user.role)}`,
             { method: 'DELETE' }
           ).catch(() => {}),
           syncRole !== user.role
-            ? fetch(
+            ? apiFetch(
                 `${API_BASE_URL}/api/chat/history?email=${encodeURIComponent(user.email)}&role=${encodeURIComponent(syncRole)}`,
                 { method: 'DELETE' }
               ).catch(() => {})
@@ -418,6 +629,19 @@ export const NapiChatModal = () => {
             </div>
           </div>
           <div className="flex items-center gap-1">
+            <button
+              type="button"
+              onClick={leerUltimaRespuestaIA}
+              title={speaking ? 'Detener lectura' : 'Leer última respuesta en voz alta'}
+              aria-pressed={speaking}
+              className={`relative p-1.5 rounded-lg border transition-colors ${
+                speaking
+                  ? 'text-green-500 border-green-500 bg-green-500/15 animate-pulse'
+                  : 'text-red-500 border-red-500/60 bg-red-500/10'
+              }`}
+            >
+              {speaking ? <Volume2 className="w-4 h-4" /> : <VolumeX className="w-4 h-4" />}
+            </button>
             <button
               type="button"
               onClick={resetChat}
@@ -580,6 +804,14 @@ export const NapiChatModal = () => {
           <div ref={endRef} />
         </div>
 
+        {(listening || speaking || voiceError) && (
+          <div className={`px-3 py-1 text-[10px] font-bold shrink-0 flex items-center gap-1.5 ${
+            voiceError ? 'bg-amber-500/15 text-amber-600' : 'bg-green-500/10 text-green-600'
+          }`}>
+            {voiceError ? voiceError : listening ? 'Escuchando... habla ahora' : 'Leyendo respuesta...'}
+          </div>
+        )}
+
         {/* Input */}
         <form
           onSubmit={(e) => {
@@ -594,13 +826,29 @@ export const NapiChatModal = () => {
             type="text"
             value={input}
             onChange={(e) => setInput(e.target.value)}
-            placeholder="Escribe tu propuesta..."
+            placeholder={listening ? 'Escuchando...' : 'Escribe tu propuesta...'}
             className={`flex-1 px-3 py-1.5 rounded-xl text-xs border outline-none transition-colors ${
               isDark
                 ? 'bg-[#131f33] border-slate-700 text-white placeholder-slate-500 focus:border-blue-400'
                 : 'bg-slate-50 border-slate-200 text-[#0f2942] placeholder-slate-400 focus:border-[#0f2942]'
             }`}
           />
+          <button
+            type="button"
+            onClick={iniciarDictadoVoz}
+            title={listening ? 'Detener micrófono' : 'Dictar por voz'}
+            aria-pressed={listening}
+            className={`relative w-7 h-7 rounded-xl border flex items-center justify-center shrink-0 transition-colors ${
+              listening
+                ? 'text-green-500 border-green-500 bg-green-500/15'
+                : 'text-red-500 border-red-500/60 bg-red-500/10'
+            }`}
+          >
+            {listening && (
+              <span className="absolute inset-0 rounded-xl border-2 border-green-500 animate-ping" />
+            )}
+            {listening ? <Mic className="w-3.5 h-3.5 animate-pulse" /> : <MicOff className="w-3.5 h-3.5" />}
+          </button>
           <button
             type="submit"
             disabled={!input.trim() || typing}

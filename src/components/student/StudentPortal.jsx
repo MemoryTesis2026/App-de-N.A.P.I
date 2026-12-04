@@ -27,7 +27,6 @@ export const StudentPortal = () => {
   const [searchTerm, setSearchTerm] = useState('');
   const [selectedCareer, setSelectedCareer] = useState('all');
   const [selectedYear, setSelectedYear] = useState('Todos');
-  const [selectedTag, setSelectedTag] = useState('');
 
   // Filtrar sólo proyectos con estado 'Publicado' para estudiantes (los ocultos no aparecen)
   const publicProjects = projects.filter(p => p.status === 'Publicado');
@@ -38,8 +37,7 @@ export const StudentPortal = () => {
       !searchTerm ||
       project.title.toLowerCase().includes(searchTerm.toLowerCase()) ||
       project.summary.toLowerCase().includes(searchTerm.toLowerCase()) ||
-      project.authors.some(a => a.toLowerCase().includes(searchTerm.toLowerCase())) ||
-      project.stack.some(t => t.toLowerCase().includes(searchTerm.toLowerCase()));
+      project.authors.some(a => a.toLowerCase().includes(searchTerm.toLowerCase()));
 
     // Filtro por Carrera
     const matchesCareer = 
@@ -58,17 +56,13 @@ export const StudentPortal = () => {
     // Filtro por Año
     const matchesYear = selectedYear === 'Todos' || project.year === selectedYear;
 
-    // Filtro por Tag
-    const matchesTag = !selectedTag || project.stack.includes(selectedTag);
-
-    return matchesSearch && matchesCareer && matchesYear && matchesTag;
+    return matchesSearch && matchesCareer && matchesYear;
   });
 
   const handleResetFilters = () => {
     setSearchTerm('');
     setSelectedCareer('all');
     setSelectedYear('Todos');
-    setSelectedTag('');
   };
 
   return (
@@ -137,8 +131,6 @@ export const StudentPortal = () => {
           setSelectedCareer={setSelectedCareer}
           selectedYear={selectedYear}
           setSelectedYear={setSelectedYear}
-          selectedTag={selectedTag}
-          setSelectedTag={setSelectedTag}
           totalResults={filteredProjects.length}
           resetFilters={handleResetFilters}
         />

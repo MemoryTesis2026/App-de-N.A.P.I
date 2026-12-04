@@ -32,9 +32,9 @@ export const analyzeThesisSimilarity = (inputTitle, inputSummary = '', inputTech
   }
 
   const scores = projects.map((p) => {
-    const projectWords = clean(`${p.title} ${p.summary} ${p.stack.join(' ')}`).filter((w) => !stopWords.has(w));
+    const projectWords = clean(`${p.title} ${p.summary}`).filter((w) => !stopWords.has(w));
     
-    // Calcular intersección de palabras clave y tecnologías
+    // Calcular intersección de palabras clave
     const matchedTokens = [];
     inputWords.forEach((word) => {
       if (projectWords.includes(word)) {
@@ -42,21 +42,14 @@ export const analyzeThesisSimilarity = (inputTitle, inputSummary = '', inputTech
       }
     });
 
-    const techMatches = (p.stack || []).filter((tech) => 
-      inputTech.toLowerCase().includes(tech.toLowerCase()) || 
-      inputTitle.toLowerCase().includes(tech.toLowerCase())
-    );
-
     // Ponderación de similitud
-    const tokenScore = (matchedTokens.length / Math.max(inputWords.length, 3)) * 60;
-    const techScore = (techMatches.length / Math.max(p.stack.length, 1)) * 40;
-    const combined = Math.min(Math.round(tokenScore + techScore), 96);
+    const tokenScore = (matchedTokens.length / Math.max(inputWords.length, 3)) * 100;
+    const combined = Math.min(Math.round(tokenScore), 96);
 
     return {
       project: p,
       similarity: combined,
-      matchedTokens: Array.from(new Set(matchedTokens)),
-      matchedTech: techMatches
+      matchedTokens: Array.from(new Set(matchedTokens))
     };
   });
 

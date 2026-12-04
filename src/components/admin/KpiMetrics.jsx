@@ -15,13 +15,14 @@ export const KpiMetrics = ({ projects }) => {
   const inReview = projects.filter(p => p.status === 'En Revisión').length;
   const hidden = projects.filter(p => p.status === 'Oculto').length;
   
-  const careersSet = new Set(projects.map(p => p.career));
+  const careersSet = new Set(projects.map(p => p.career).filter(Boolean));
   const totalCareers = careersSet.size;
+  const careersListStr = Array.from(careersSet).join(', ');
 
   const totalViews = projects.reduce((acc, p) => acc + (p.views || 0), 0);
-  const avgOriginality = Math.round(
-    projects.reduce((acc, p) => acc + (p.originalityScore || 90), 0) / (total || 1)
-  );
+  const avgOriginality = total > 0
+    ? Math.round(projects.reduce((acc, p) => acc + (p.originalityScore || 90), 0) / total)
+    : 0;
 
   return (
     <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-5">
@@ -62,10 +63,10 @@ export const KpiMetrics = ({ projects }) => {
         <div className="mt-3">
           <div className="flex items-baseline gap-2">
             <span className="text-3xl font-black text-brand-primary">{totalCareers}</span>
-            <span className="text-xs font-semibold text-slate-500">de 14 especialidades</span>
+            <span className="text-xs font-semibold text-slate-500">de 38 carreras</span>
           </div>
-          <p className="text-xs text-slate-400 mt-1">
-            Cobertura activa en Sede Maipú
+          <p className="text-xs text-slate-400 mt-1 truncate">
+            {totalCareers === 0 ? 'Sin proyectos archivados aún' : careersListStr}
           </p>
         </div>
       </div>

@@ -13,27 +13,85 @@ import {
 } from 'lucide-react';
 
 const ACADEMIC_AREAS = [
-  'Informática, Ciberseguridad e Innovación',
-  'Mecánica y Electromovilidad',
-  'Administración y Negocios',
-  'Electricidad y Automatización',
-  'Construcción y Minería',
-  'Diseño y Comunicación Digital'
+  'Administración',
+  'Gastronomía',
+  'Salud',
+  'Turismo y Hospitalidad',
+  'Agroindustria y Medioambiente',
+  'Construcción',
+  'Energía',
+  'Logística',
+  'Mecánica',
+  'Minería',
+  'Automatización, Electrónica y Robótica',
+  'Diseño e Industria Digital',
+  'Informática, Ciberseguridad y Telecomunicaciones'
 ];
 
 const MAIPU_CAREERS = [
-  'Analista Programador',
-  'Ingeniería en Informática',
-  'Ingeniería en Ciberseguridad',
-  'Ingeniería en Telecomunicaciones y Redes',
-  'Ingeniería en Electrónica y Sistemas Inteligentes',
-  'Ingeniería en Mantenimiento Industrial',
+  'Administración Pública',
+  'Administración de Empresas',
+  'Comercio Exterior',
+  'Contabilidad General',
+  'Contador Público',
   'Ingeniería en Administración de Empresas',
-  'Ingeniería Eléctrica',
   'Ingeniería en Comercio Exterior',
-  'Ingeniería en Maquinaria Pesada y Vehículos Automotrices',
+  'Técnico en Administración Pública',
+  'Administración Gastronómica',
+  'Gastronomía',
+  'Informática Biomédica',
+  'Técnico en Enfermería',
+  'Técnico en Farmacia',
+  'Técnico en Odontología',
+  'Gestión Turística',
+  'Hotelería y Servicios',
+  'Ingeniería en Gestión Turística',
+  'Ingeniería Agrícola',
+  'Ingeniería en Medioambiente y Sustentabilidad',
+  'Tecnología en Análisis Químico',
+  'Técnico Agrícola',
+  'Técnico en Medioambiente y Sustentabilidad',
   'Construcción Civil',
-  'Ingeniería en Minas'
+  'Ingeniería en Geomensura y Geomática',
+  'Técnico en Construcción',
+  'Técnico en Topografía y Geomática',
+  'Ingeniería Eléctrica',
+  'Ingeniería en Climatización y Refrigeración',
+  'Ingeniería en Energía',
+  'Técnico en Climatización y Refrigeración',
+  'Técnico en Electricidad Industrial',
+  'Técnico en Energías Renovables',
+  'Ingeniería en Logística',
+  'Técnico en Logística',
+  'Ingeniería en Mantenimiento Industrial',
+  'Ingeniería en Maquinaria Pesada y Vehículos Automotrices',
+  'Ingeniería en Mecatrónica',
+  'Ingeniería en Mecánica y Electromovilidad Automotriz',
+  'Mecánica Automotriz en Maquinaria Pesada',
+  'Técnico en Mantenimiento Industrial',
+  'Técnico en Mecatrónica',
+  'Técnico en Mecánica y Electromovilidad Automotriz',
+  'Ingeniería en Mantenimiento de Plantas Mineras',
+  'Ingeniería en Metalurgia',
+  'Ingeniería en Minas',
+  'Técnico en Mantenimiento de Plantas Mineras',
+  'Técnico en Metalurgia Extractiva',
+  'Técnico en Minería',
+  'Técnico en Prevención de Riesgos y Gestión de Emergencias',
+  'Electrónica',
+  'Ingeniería en Automatización y Robótica',
+  'Ingeniería en Electrónica y Sistemas Inteligentes',
+  'Técnico en Automatización y Robótica',
+  'Animación Digital y Videojuegos',
+  'Diseño Digital Profesional',
+  'Diseño Digital y Web',
+  'Diseño de Moda Profesional',
+  'Producción de Moda y Tecnología',
+  'Analista Programador',
+  'Ingeniería en Ciberseguridad',
+  'Ingeniería en Informática',
+  'Ingeniería en Telecomunicaciones y Servicios Digitales',
+  'Técnico en Telecomunicaciones y Servicios Digitales'
 ];
 
 const YEARS = ['2026', '2025', '2024', '2023', '2022', '2021', '2020'];
@@ -51,7 +109,6 @@ export const ProjectUploadSection = ({ onProjectAdded }) => {
   const [finalGrade, setFinalGrade] = useState('6,5');
   const [authors, setAuthors] = useState('');
   const [description, setDescription] = useState('');
-  const [stackInput, setStackInput] = useState('');
   const [file, setFile] = useState(null);
   const [rawFile, setRawFile] = useState(null);
   const [isCatalogVisible, setIsCatalogVisible] = useState(true);
@@ -67,7 +124,6 @@ export const ProjectUploadSection = ({ onProjectAdded }) => {
     setFinalGrade('6,5');
     setAuthors('');
     setDescription('');
-    setStackInput('');
     setFile(null);
     setRawFile(null);
     setIsCatalogVisible(true);
@@ -108,21 +164,11 @@ export const ProjectUploadSection = ({ onProjectAdded }) => {
     setLoading(true);
 
     try {
-      // Procesar stack de tecnologías separadas por coma
-      const stackArray = stackInput
-        .split(',')
-        .map(s => s.trim())
-        .filter(Boolean);
-
-      const stackToSave = stackArray.length > 0 
-        ? stackArray 
-        : ['ESP32', 'Node.js', 'React'];
-
       // Calcular similitud u originalidad
       const similarityCheck = analyzeThesisSimilarity(
         projectName,
         description,
-        stackToSave.join(' '),
+        '',
         projects
       );
 
@@ -135,7 +181,6 @@ export const ProjectUploadSection = ({ onProjectAdded }) => {
         authors: authors.split(',').map(a => a.trim()).filter(Boolean),
         advisor: 'Prof. Sede Maipú',
         summary: description.trim(),
-        stack: stackToSave,
         originalityScore: similarityCheck.originalityScore || 94,
         status: isCatalogVisible ? 'Publicado' : 'Oculto',
         fileSize: file ? file.size : '5.2 MB',

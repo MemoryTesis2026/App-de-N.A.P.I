@@ -1,7 +1,8 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { useAuth } from '../../context/AuthContext';
 import { useTheme } from '../../context/ThemeContext';
 import { ThemeToggleCircle } from '../common/ThemeToggleCircle';
+import { warmUpBackend } from '../../utils/apiClient';
 import napiLogo from '../../assets/napi-logo.png';
 import {
   GraduationCap,
@@ -9,11 +10,11 @@ import {
   ArrowRight,
   Lock,
   Mail,
-  User,
   ShieldCheck,
   Eye,
   EyeOff,
-  AlertCircle
+  AlertCircle,
+  Loader2
 } from 'lucide-react';
 
 /**
@@ -25,23 +26,38 @@ export const LoginScreen = () => {
   const { theme } = useTheme();
   const isDark = theme === 'dark';
 
-  const [tab, setTab]           = useState('student'); // 'student' | 'teacher'
-  const [name, setName]         = useState('');
-  const [email, setEmail]       = useState('');
-  const [password, setPassword] = useState('');
-  const [showPwd, setShowPwd]   = useState(false);
-  const [loading, setLoading]   = useState(false);
-  const [error, setError]       = useState('');
+  const [tab, setTab]             = useState('student'); // 'student' | 'teacher'
+  const [email, setEmail]         = useState('');
+  const [password, setPassword]   = useState('');
+  const [showPwd, setShowPwd]     = useState(false);
+  const [loading, setLoading]     = useState(false);
+  const [slowNotice, setSlowNotice] = useState(false);
+  const [error, setError]         = useState('');
 
   const isStudent = tab === 'student';
+
+  useEffect(() => {
+    if (!loading) {
+      setSlowNotice(false);
+      return;
+    }
+    const timer = setTimeout(() => setSlowNotice(true), 2500);
+    return () => clearTimeout(timer);
+  }, [loading]);
 
   const handleTabChange = (nextTab) => {
     setTab(nextTab);
     setError('');
+    warmUpBackend();
+  };
+
+  const handleInputFocus = () => {
+    warmUpBackend();
   };
 
   const handleSubmit = async (e) => {
     e.preventDefault();
+    if (loading) return;
     setError('');
 
     if (!email.trim() || !password.trim()) {
@@ -54,7 +70,6 @@ export const LoginScreen = () => {
       await login({
         email: email.trim(),
         password: password.trim(),
-        name: name.trim() || undefined,
         expectedRole: isStudent ? 'student' : 'teacher'
       });
     } catch (err) {
@@ -86,6 +101,8 @@ export const LoginScreen = () => {
             <img 
               src={napiLogo} 
               alt="Logo Oficial NAPI" 
+              decoding="async"
+              fetchPriority="high"
               className="w-20 h-14 object-contain filter drop-shadow-sm select-none"
             />
           </div>
@@ -163,36 +180,20 @@ export const LoginScreen = () => {
             <label className={`block text-[10px] font-bold uppercase tracking-wider mb-1 ${
               isDark ? 'text-slate-300' : 'text-[#0f2942]'
             }`}>
-              Nombre Completo (Opcional)
-            </label>
-            <div className="relative">
-              <User className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
-              <input
-                type="text"
-                value={name}
-                onChange={e => setName(e.target.value)}
-                placeholder={isStudent ? 'Flavio Escobar Mendoza' : 'Prof. Marcela Rojas'}
-                className={`w-full pl-9 pr-3 py-2.5 rounded-xl text-xs transition-colors border outline-none ${
-                  isDark
-                    ? 'bg-[#0b1320] border-slate-700 text-white placeholder-slate-500 focus:border-blue-400'
-                    : 'bg-slate-50/70 border-slate-200 text-[#0f2942] placeholder-slate-400 focus:border-[#0f2942] focus:bg-white'
-                }`}
-              />
-            </div>
-          </div>
-
-          <div>
-            <label className={`block text-[10px] font-bold uppercase tracking-wider mb-1 ${
-              isDark ? 'text-slate-300' : 'text-[#0f2942]'
-            }`}>
               Correo Institucional
             </label>
             <div className="relative">
               <Mail className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
               <input
                 type="email"
+                inputMode="email"
+                autoComplete="username"
+                autoCapitalize="none"
+                autoCorrect="off"
+                spellCheck={false}
                 required
                 value={email}
+                onFocus={handleInputFocus}
                 onChange={e => { setEmail(e.target.value); if (error) setError(''); }}
                 placeholder={isStudent ? 'flavio.escobar@inacapmail.cl' : 'docente.maipu@inacap.cl'}
                 className={`w-full pl-9 pr-3 py-2.5 rounded-xl text-xs transition-colors border outline-none ${
@@ -214,8 +215,10 @@ export const LoginScreen = () => {
               <Lock className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
               <input
                 type={showPwd ? 'text' : 'password'}
+                autoComplete="current-password"
                 required
                 value={password}
+                onFocus={handleInputFocus}
                 onChange={e => { setPassword(e.target.value); if (error) setError(''); }}
                 placeholder="••••••••"
                 className={`w-full pl-9 pr-10 py-2.5 rounded-xl text-xs transition-colors border outline-none ${
@@ -239,8 +242,17 @@ export const LoginScreen = () => {
             disabled={loading}
             className="w-full py-2.5 rounded-xl font-bold text-xs tracking-wider uppercase text-white bg-[#0f2942] hover:bg-[#163a5c] disabled:opacity-60 shadow-md transition-all flex items-center justify-center gap-2 mt-2 active:scale-[0.99]"
           >
-            {loading ? 'Verificando en Supabase...' : `Ingresar como ${isStudent ? 'Estudiante' : 'Docente'}`}
-            <ArrowRight className="w-3.5 h-3.5" />
+            {loading ? (
+              <>
+                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                <span>{slowNotice ? 'Conectando con servidor...' : 'Ingresando...'}</span>
+              </>
+            ) : (
+              <>
+                <span>{`Ingresar como ${isStudent ? 'Estudiante' : 'Docente'}`}</span>
+                <ArrowRight className="w-3.5 h-3.5" />
+              </>
+            )}
           </button>
         </form>
 

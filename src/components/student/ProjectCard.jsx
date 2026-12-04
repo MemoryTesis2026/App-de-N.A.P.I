@@ -55,23 +55,6 @@ export const ProjectCard = ({ project, onOpenDetail }) => {
           {project.summary}
         </p>
 
-        {/* Tags de Tecnologías */}
-        <div className="flex flex-wrap gap-1 pt-0.5">
-          {project.stack.slice(0, 4).map((tech) => (
-            <span
-              key={tech}
-              className="text-[10px] font-medium px-2 py-0.5 rounded bg-[#F6FAFD] text-[#1A3D63] border border-[#B3CFE5]/50"
-            >
-              {tech}
-            </span>
-          ))}
-          {project.stack.length > 4 && (
-            <span className="text-[10px] font-medium px-1.5 py-0.5 text-gray-400">
-              +{project.stack.length - 4}
-            </span>
-          )}
-        </div>
-
       </div>
 
       {/* Parte Inferior: Píldora de originalidad y Botón de Ficha */}

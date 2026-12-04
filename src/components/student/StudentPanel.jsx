@@ -2,14 +2,13 @@ import React, { useState, useMemo } from 'react';
 import { useAuth } from '../../context/AuthContext';
 import { useTheme } from '../../context/ThemeContext';
 import { ThemeToggleCircle } from '../common/ThemeToggleCircle';
-import { CAREERS, YEARS, POPULAR_TAGS } from '../../data/careers';
+import { CAREERS, YEARS } from '../../data/careers';
 import { ProjectDetailModal } from './ProjectDetailModal';
 import napiLogo from '../../assets/napi-logo.png';
 import {
   Search, 
   SlidersHorizontal, 
   X, 
-  Tag, 
   Bot,
   Sparkles, 
   FileText, 
@@ -108,25 +107,6 @@ const ProjectCard = ({ project, onOpen, openNapi, isDark }) => {
         {project.summary}
       </p>
 
-      {/* Tags */}
-      <div className="flex flex-wrap gap-1">
-        {project.stack && project.stack.slice(0, 4).map(t => (
-          <span 
-            key={t} 
-            className={`text-[9px] font-semibold px-2 py-0.5 rounded-md border ${
-              isDark 
-                ? 'bg-slate-800 text-slate-300 border-slate-700' 
-                : 'bg-slate-100 text-[#0f2942] border-slate-200'
-            }`}
-          >
-            {t}
-          </span>
-        ))}
-        {project.stack && project.stack.length > 4 && (
-          <span className="text-[9px] text-slate-400 self-center">+{project.stack.length - 4}</span>
-        )}
-      </div>
-
       {/* Footer: píldora de originalidad + acciones compactas */}
       <div className={`flex items-center gap-2 pt-2 border-t ${
         isDark ? 'border-slate-800' : 'border-slate-100'
@@ -173,7 +153,6 @@ export const StudentPanel = () => {
   const [search, setSearch]           = useState('');
   const [career, setCareer]           = useState('all');
   const [year, setYear]               = useState('Todos');
-  const [tag, setTag]                 = useState('');
   const [showFilters, setShowFilters] = useState(false);
 
   const publicProjects = projects.filter(p => p.status === 'Publicado');
@@ -181,8 +160,7 @@ export const StudentPanel = () => {
   const filtered = useMemo(() => publicProjects.filter(p => {
     const q = search.toLowerCase();
     const matchSearch = !q || p.title.toLowerCase().includes(q) || p.summary.toLowerCase().includes(q) ||
-      (Array.isArray(p.authors) ? p.authors.some(a => a.toLowerCase().includes(q)) : false) ||
-      (Array.isArray(p.stack) ? p.stack.some(t => t.toLowerCase().includes(q)) : false);
+      (Array.isArray(p.authors) ? p.authors.some(a => a.toLowerCase().includes(q)) : false);
     const matchCareer = career === 'all' || (p.career && p.career.toLowerCase().includes(
       career === 'inf' ? 'informática' : career === 'ciber' ? 'ciberseguridad' :
       career === 'auto' ? 'automatización' : career === 'elec' ? 'electricidad' :
@@ -190,11 +168,10 @@ export const StudentPanel = () => {
       career === 'ap' ? 'analista' : career === 'diseno' ? 'diseño' : career.toLowerCase()
     ));
     const matchYear = year === 'Todos' || p.year === year;
-    const matchTag = !tag || (Array.isArray(p.stack) && p.stack.includes(tag));
-    return matchSearch && matchCareer && matchYear && matchTag;
-  }), [search, career, year, tag, publicProjects]);
+    return matchSearch && matchCareer && matchYear;
+  }), [search, career, year, publicProjects]);
 
-  const hasFilters = search || career !== 'all' || year !== 'Todos' || tag;
+  const hasFilters = search || career !== 'all' || year !== 'Todos';
 
   return (
     <div className={`flex flex-col flex-1 min-h-screen transition-colors duration-200 ${
@@ -212,7 +189,7 @@ export const StudentPanel = () => {
             type="text"
             value={search} 
             onChange={e => setSearch(e.target.value)}
-            placeholder="Buscar tesis, autores, tecnologías..."
+            placeholder="Buscar tesis, autores, carrera..."
             className={`w-full pl-9 pr-8 py-2 rounded-xl text-xs border outline-none transition-colors ${
               isDark 
                 ? 'bg-[#131f33] border-slate-700 text-white placeholder-slate-500 focus:border-blue-400' 
@@ -281,34 +258,10 @@ export const StudentPanel = () => {
               </select>
             </div>
 
-            <div className="space-y-1">
-              <p className="text-[10px] font-black uppercase tracking-wider flex items-center gap-1 text-slate-400">
-                <Tag className="w-3 h-3 text-blue-500" /> Tecnologías:
-              </p>
-              <div className="flex flex-wrap gap-1 max-h-24 overflow-y-auto">
-                {POPULAR_TAGS.map(t => (
-                  <button 
-                    key={t} 
-                    type="button"
-                    onClick={() => setTag(tag === t ? '' : t)}
-                    className={`px-2 py-0.5 rounded text-[10px] font-semibold transition-colors ${
-                      tag === t 
-                        ? 'bg-[#0f2942] text-white' 
-                        : isDark 
-                          ? 'bg-slate-800 text-slate-300 hover:bg-slate-700' 
-                          : 'bg-slate-100 text-[#0f2942] hover:bg-slate-200'
-                    }`}
-                  >
-                    {t}
-                  </button>
-                ))}
-              </div>
-            </div>
-
             {hasFilters && (
               <button 
                 type="button"
-                onClick={() => { setSearch(''); setCareer('all'); setYear('Todos'); setTag(''); }}
+                onClick={() => { setSearch(''); setCareer('all'); setYear('Todos'); }}
                 className={`w-full py-1.5 text-xs font-bold rounded-lg border transition-colors ${
                   isDark 
                     ? 'border-slate-700 text-slate-400 hover:bg-slate-800' 
@@ -334,8 +287,14 @@ export const StudentPanel = () => {
               <FileText className="w-6 h-6" />
             </div>
             <div>
-              <p className="font-black text-xs">Sin resultados de búsqueda</p>
-              <p className="text-[11px] text-slate-400 mt-0.5">No hay tesis que coincidan con los filtros aplicados.</p>
+              <p className="font-black text-xs">
+                {publicProjects.length === 0 ? 'Aún no hay proyectos archivados en Sede Maipú' : 'Sin resultados de búsqueda'}
+              </p>
+              <p className="text-[11px] text-slate-400 mt-0.5">
+                {publicProjects.length === 0
+                  ? 'El repositorio se actualizará automáticamente cuando se indexen proyectos en Supabase.'
+                  : 'No hay tesis que coincidan con los filtros aplicados.'}
+              </p>
             </div>
             <button 
               type="button"

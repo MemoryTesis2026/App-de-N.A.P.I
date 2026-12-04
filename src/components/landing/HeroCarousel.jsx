@@ -164,7 +164,7 @@ export const HeroCarousel = () => {
               <p className="text-xs text-slate-400 font-medium">Tesis Digitalizadas</p>
             </div>
             <div>
-              <p className="text-xl sm:text-2xl font-black text-white">14</p>
+              <p className="text-xl sm:text-2xl font-black text-white">38</p>
               <p className="text-xs text-slate-400 font-medium">Carreras Sede Maipú</p>
             </div>
             <div>

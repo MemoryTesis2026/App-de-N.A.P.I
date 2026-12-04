@@ -1,4 +1,4 @@
-﻿import React from 'react';
+import React from 'react';
 import { 
   ShieldCheck, 
   Search, 
@@ -49,7 +49,7 @@ export const AboutSection = () => {
               Repositorio Centralizado
             </h3>
             <p className="text-sm text-slate-600 leading-relaxed mb-4">
-              Consolida en un único entorno digital seguro los documentos técnicos, memorias, metodologías y stacks de todas las carreras de la sede.
+              Consolida en un único entorno digital seguro los documentos técnicos, memorias y metodologías de las 38 carreras de la sede.
             </p>
             <ul className="space-y-2 text-xs text-slate-500">
               <li className="flex items-center gap-2">

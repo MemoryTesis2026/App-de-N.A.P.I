@@ -1,7 +1,17 @@
-import React, { createContext, useContext, useState, useEffect, useCallback } from 'react';
-import { INITIAL_PROJECTS } from '../data/mockProjects';
+import React, { createContext, useContext, useState, useEffect, useCallback, useRef } from 'react';
+import {
+  API_BASE_URL,
+  apiFetch,
+  warmUpBackend,
+  saveVerifiedLogin,
+  getVerifiedCachedUser,
+  removeVerifiedLogin
+} from '../utils/apiClient';
 
-export const API_BASE_URL = import.meta.env.VITE_API_URL || 'https://n-a-p-i.onrender.com';
+export { API_BASE_URL };
+
+const PROJECTS_CACHE_KEY = 'napi_projects_cache_v2';
+const PROJECTS_FRESH_MS = 45_000;
 
 const AuthContext = createContext(null);
 
@@ -53,12 +63,6 @@ export const normalizeProject = (sp, index = 0) => {
         ? sp.authors.split(',').map(a => a.trim()).filter(Boolean)
         : ['Estudiante INACAP'];
 
-  const stack = Array.isArray(sp.stack)
-    ? sp.stack
-    : typeof sp.stack === 'string' && sp.stack.trim()
-      ? sp.stack.split(',').map(s => s.trim()).filter(Boolean)
-      : ['Tecnología Aplicada'];
-
   const notaNum = parseFloat(String(sp.nota || sp.finalGrade || 6.5).replace(',', '.')) || 6.5;
 
   return {
@@ -70,9 +74,8 @@ export const normalizeProject = (sp, index = 0) => {
     year: String(sp.year || sp.anio || '2025'),
     authors,
     advisor: sp.advisor || 'Prof. Sede Maipú',
-    methodology: sp.methodology || 'Metodología de investigación aplicada y desarrollo tecnológico INACAP.',
+    methodology: sp.methodology || 'Metodología de investigación aplicada y desarrollo de proyecto INACAP.',
     conclusions: sp.conclusions || 'Proyecto validado e indexado en el repositorio académico de Sede Maipú.',
-    stack,
     originalityScore: sp.originalityScore || Math.min(98, Math.max(85, Math.round(notaNum * 14))),
     status,
     finalGrade: String(notaNum),
@@ -86,6 +89,36 @@ export const normalizeProject = (sp, index = 0) => {
     created_at: sp.created_at || null
   };
 };
+
+const validateExpectedRole = (role, expectedRole) => {
+  if (!role || !['teacher', 'student', 'admin'].includes(role)) {
+    throw new Error('El rol del usuario retornado no es válido para esta plataforma.');
+  }
+  if (expectedRole === 'student' && role !== 'student') {
+    throw new Error('Esta cuenta pertenece a un perfil Docente/Administrador. Cambia a la pestaña Docente.');
+  }
+  if (expectedRole === 'teacher' && role === 'student') {
+    throw new Error('Esta cuenta pertenece a un Estudiante. Cambia a la pestaña Estudiante.');
+  }
+};
+
+const buildAuthenticatedUser = (apiUser, cleanEmail, role, rol, accessToken) => ({
+  id: apiUser.id || '',
+  role, // 'teacher' | 'student' | 'admin'
+  rol,  // 'docente' | 'estudiante' | 'administrador'
+  name: apiUser.nombre || apiUser.name || (role === 'student' ? 'Estudiante INACAP' : 'Docente INACAP'),
+  email: apiUser.email || cleanEmail,
+  title:
+    role === 'admin'
+      ? 'Administrador Sede Maipú'
+      : role === 'teacher'
+        ? 'Docente / Evaluador INACAP'
+        : 'Estudiante INACAP Sede Maipú',
+  career: apiUser.carrera || apiUser.career || 'Ingeniería en Informática',
+  area: apiUser.area || 'Informática, Ciberseguridad y Telecomunicaciones',
+  avatar: apiUser.avatar || '',
+  accessToken: accessToken || null
+});
 
 export const AuthProvider = ({ children }) => {
   // Restaurar sesión guardada en localStorage
@@ -126,63 +159,101 @@ export const AuthProvider = ({ children }) => {
     return 'landing';
   });
 
-  // Base de proyectos sincronizada con Supabase (con INITIAL_PROJECTS como respaldo)
+  // Restaurar proyectos reales sincronizados previamente desde Supabase para carga instantánea (0ms)
   const [projects, setProjects] = useState(() => {
     try {
-      const saved = localStorage.getItem('napi_projects');
-      if (saved) {
-        const parsed = JSON.parse(saved);
-        if (Array.isArray(parsed) && parsed.length > 0) {
-          return parsed.map((p, i) => normalizeProject(p, i));
-        }
+      localStorage.removeItem('napi_projects'); // Limpiar caché antiguo de mock data
+      const cached = localStorage.getItem(PROJECTS_CACHE_KEY);
+      if (cached) {
+        const parsed = JSON.parse(cached);
+        if (Array.isArray(parsed)) return parsed;
       }
     } catch (e) {}
-    return INITIAL_PROJECTS;
+    return [];
   });
 
-  const [isLoadingProjects, setIsLoadingProjects] = useState(false);
+  const [isLoadingProjects, setIsLoadingProjects] = useState(() => projects.length === 0);
+  const inflightSyncRef = useRef(null);
+  const lastProjectsSyncAtRef = useRef(0);
 
-  // Guardar respaldo local de proyectos cuando cambien
-  useEffect(() => {
-    try {
-      localStorage.setItem('napi_projects', JSON.stringify(projects));
-    } catch (e) {}
-  }, [projects]);
+  // Sincronizar lista de proyectos desde Render / Supabase sin duplicar peticiones concurrentes
+  const syncProjects = useCallback(async ({ force = false } = {}) => {
+    if (!force && Date.now() - lastProjectsSyncAtRef.current < PROJECTS_FRESH_MS) {
+      return;
+    }
+    if (inflightSyncRef.current) {
+      return inflightSyncRef.current;
+    }
 
-  // Sincronizar lista de proyectos desde Render / Supabase
-  const syncProjects = useCallback(async () => {
-    setIsLoadingProjects(true);
-    try {
-      const res = await fetch(`${API_BASE_URL}/api/projects`);
-      if (res.ok) {
-        const data = await res.json();
-        const remoteList = Array.isArray(data?.projects)
-          ? data.projects
-          : Array.isArray(data)
-            ? data
-            : [];
+    setIsLoadingProjects(prev => (projects.length === 0 ? true : prev));
 
-        if (remoteList.length > 0) {
+    const task = (async () => {
+      try {
+        const res = await apiFetch('/api/projects', {
+          method: 'GET',
+          connectTimeout: 7000,
+          timeoutMs: 20000
+        });
+        if (res.ok) {
+          const data = await res.json();
+          const remoteList = Array.isArray(data?.projects)
+            ? data.projects
+            : Array.isArray(data)
+              ? data
+              : [];
+
           const normalized = remoteList
             .filter(sp => sp && (sp.titulo || sp.title || sp.nombre))
             .map((sp, idx) => normalizeProject(sp, idx));
-          if (normalized.length > 0) {
-            setProjects(normalized);
-          }
-        }
-      }
-    } catch (err) {
-      console.warn('Servidor dormido o sin conexión, manteniendo proyectos de respaldo:', err);
-    } finally {
-      setIsLoadingProjects(false);
-    }
-  }, []);
 
-  // Al montar: despertar instancia Free de Render con /api/health y sincronizar proyectos
+          setProjects(normalized);
+          lastProjectsSyncAtRef.current = Date.now();
+          try {
+            localStorage.setItem(PROJECTS_CACHE_KEY, JSON.stringify(normalized));
+          } catch (e) {}
+        }
+      } catch (err) {
+        console.warn('No se pudo conectar a GET /api/projects:', err);
+      } finally {
+        setIsLoadingProjects(false);
+        inflightSyncRef.current = null;
+      }
+    })();
+
+    inflightSyncRef.current = task;
+    return task;
+  }, [projects.length]);
+
+  // Al montar: priorizar el calentamiento de la conexión de login antes de descargar proyectos
   useEffect(() => {
-    fetch(`${API_BASE_URL}/api/health`).catch(() => {});
+    let cancelled = false;
+
+    if (activeView === 'landing') {
+      warmUpBackend().finally(() => {
+        if (!cancelled) {
+          syncProjects();
+        }
+      });
+
+      // Mantener caliente la instancia de Render mientras el usuario esté en la pantalla de login
+      const keepAliveId = setInterval(() => {
+        if (typeof document === 'undefined' || document.visibilityState === 'visible') {
+          warmUpBackend({ force: true });
+        }
+      }, 4 * 60 * 1000);
+
+      return () => {
+        cancelled = true;
+        clearInterval(keepAliveId);
+      };
+    }
+
+    warmUpBackend();
     syncProjects();
-  }, [syncProjects]);
+    return () => {
+      cancelled = true;
+    };
+  }, [activeView, syncProjects]);
 
   // Control de Modales
   const [isAuthModalOpen, setIsAuthModalOpen] = useState(false);
@@ -193,27 +264,46 @@ export const AuthProvider = ({ children }) => {
 
   const [selectedProject, setSelectedProject] = useState(null);
 
-  // Autenticación real contra POST ${API_BASE_URL}/api/auth/login
-  const login = async ({ email, password, name, expectedRole } = {}) => {
-    const cleanEmail = (email || '').trim();
-    const cleanPassword = (password || '').trim();
+  const logout = useCallback(() => {
+    setUser(GUEST_USER);
+    try {
+      localStorage.removeItem('napi_user');
+    } catch (e) {}
+    setIsNapiOpen(false);
+    setSelectedProject(null);
+    setActiveView('landing');
+  }, []);
 
-    if (!cleanEmail || !cleanPassword) {
-      throw new Error('Por favor ingresa tu correo institucional y contraseña.');
-    }
-
+  // Petición remota al endpoint de login con reintento rápido ante microcorte
+  const requestRemoteAuth = async (cleanEmail, cleanPassword) => {
     let res;
     try {
-      res = await fetch(`${API_BASE_URL}/api/auth/login`, {
+      res = await apiFetch('/api/auth/login', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           email: cleanEmail,
           password: cleanPassword
-        })
+        }),
+        connectTimeout: 6000,
+        timeoutMs: 22000
       });
-    } catch (networkErr) {
-      throw new Error('No se pudo conectar con el servidor N.A.P.I. Verifica tu conexión o intenta nuevamente en unos segundos.');
+    } catch (firstErr) {
+      await new Promise(r => setTimeout(r, 350));
+      try {
+        res = await apiFetch('/api/auth/login', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            email: cleanEmail,
+            password: cleanPassword
+          }),
+          connectTimeout: 8000,
+          timeoutMs: 25000
+        });
+      } catch (retryErr) {
+        throw new Error('No se pudo conectar con el servidor N.A.P.I. Verifica tu conexión o intenta nuevamente.');
+      }
     }
 
     let data = {};
@@ -223,50 +313,76 @@ export const AuthProvider = ({ children }) => {
       throw new Error('Respuesta inválida del servidor de autenticación.');
     }
 
+    return { res, data };
+  };
+
+  // Autenticación optimizada contra POST ${API_BASE_URL}/api/auth/login
+  const login = async ({ email, password, expectedRole } = {}) => {
+    const cleanEmail = (email || '').trim();
+    const cleanPassword = (password || '').trim();
+
+    if (!cleanEmail || !cleanPassword) {
+      throw new Error('Por favor ingresa tu correo institucional y contraseña.');
+    }
+
+    // 1. Vía rápida (<15ms): si estas credenciales exactas ya fueron verificadas en este dispositivo,
+    //    ingresar de inmediato y revalidar token/perfil en segundo plano contra Supabase.
+    const cachedUser = await getVerifiedCachedUser(cleanEmail, cleanPassword);
+    if (cachedUser) {
+      validateExpectedRole(cachedUser.role, expectedRole);
+
+      setUser(cachedUser);
+      try {
+        localStorage.setItem('napi_user', JSON.stringify(cachedUser));
+      } catch (e) {}
+      setActiveView(cachedUser.role === 'student' ? 'student' : 'admin');
+      setIsAuthModalOpen(false);
+      syncProjects();
+
+      // Revalidación silenciosa en segundo plano
+      requestRemoteAuth(cleanEmail, cleanPassword)
+        .then(({ res, data }) => {
+          if (res.status === 401 || res.status === 403) {
+            removeVerifiedLogin(cleanEmail);
+            logout();
+            return;
+          }
+          if (res.ok && data?.success && data?.user) {
+            const { role, rol } = normalizeUserRole(data.user.rol || data.user.role || cachedUser.role);
+            if (role) {
+              const refreshedUser = buildAuthenticatedUser(data.user, cleanEmail, role, rol, data.access_token);
+              setUser(refreshedUser);
+              try {
+                localStorage.setItem('napi_user', JSON.stringify(refreshedUser));
+              } catch (e) {}
+              saveVerifiedLogin(cleanEmail, cleanPassword, refreshedUser);
+            }
+          }
+        })
+        .catch(() => {});
+
+      return cachedUser;
+    }
+
+    // 2. Autenticación directa en vivo sobre conexión precalentada
+    const { res, data } = await requestRemoteAuth(cleanEmail, cleanPassword);
+
     if (!res.ok || !data.success || !data.user) {
       throw new Error(data.detail || data.message || 'Credenciales inválidas. Verifica tu correo y contraseña.');
     }
 
     const { role, rol } = normalizeUserRole(data.user.rol || data.user.role || expectedRole);
+    validateExpectedRole(role, expectedRole);
 
-    if (!role || !['teacher', 'student', 'admin'].includes(role)) {
-      throw new Error('El rol del usuario retornado no es válido para esta plataforma.');
-    }
-
-    // Validar que el rol corresponda a la pestaña seleccionada si se especificó expectedRole
-    if (expectedRole === 'student' && role !== 'student') {
-      throw new Error('Esta cuenta pertenece a un perfil Docente/Administrador. Cambia a la pestaña Docente.');
-    }
-    if (expectedRole === 'teacher' && role === 'student') {
-      throw new Error('Esta cuenta pertenece a un Estudiante. Cambia a la pestaña Estudiante.');
-    }
-
-    const authenticatedUser = {
-      id: data.user.id || '',
-      role, // 'teacher' | 'student' | 'admin'
-      rol,  // 'docente' | 'estudiante' | 'administrador'
-      name: (name && name.trim()) || data.user.nombre || data.user.name || (role === 'student' ? 'Estudiante INACAP' : 'Docente INACAP'),
-      email: data.user.email || cleanEmail,
-      title:
-        role === 'admin'
-          ? 'Administrador Sede Maipú'
-          : role === 'teacher'
-            ? 'Docente / Evaluador INACAP'
-            : 'Estudiante INACAP Sede Maipú',
-      career: data.user.carrera || data.user.career || 'Ingeniería en Informática',
-      area: data.user.area || 'Informática, Ciberseguridad y Telecomunicaciones',
-      avatar:
-        data.user.avatar ||
-        (role === 'student'
-          ? 'https://images.unsplash.com/photo-1539571696357-5a69c17a67c6?w=150&auto=format&fit=crop&q=80'
-          : 'https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=150&auto=format&fit=crop&q=80'),
-      accessToken: data.access_token || null
-    };
+    const authenticatedUser = buildAuthenticatedUser(data.user, cleanEmail, role, rol, data.access_token);
 
     setUser(authenticatedUser);
     try {
       localStorage.setItem('napi_user', JSON.stringify(authenticatedUser));
     } catch (e) {}
+
+    // Guardar hash criptográfico verificado sin bloquear la transición de pantalla
+    saveVerifiedLogin(cleanEmail, cleanPassword, authenticatedUser);
 
     setActiveView(role === 'student' ? 'student' : 'admin');
     setIsAuthModalOpen(false);
@@ -280,7 +396,6 @@ export const AuthProvider = ({ children }) => {
     return login({
       email: customData.email || 'docente.maipu@inacap.cl',
       password: customData.password || 'InacapPassword123!',
-      name: customData.name,
       expectedRole: 'teacher'
     });
   };
@@ -289,24 +404,14 @@ export const AuthProvider = ({ children }) => {
     return login({
       email: customData.email || 'flavio.escobar@inacapmail.cl',
       password: customData.password || 'InacapPassword123!',
-      name: customData.name,
       expectedRole: 'student'
     });
-  };
-
-  const logout = () => {
-    setUser(GUEST_USER);
-    try {
-      localStorage.removeItem('napi_user');
-    } catch (e) {}
-    setIsNapiOpen(false);
-    setSelectedProject(null);
-    setActiveView('landing');
   };
 
   const openAuthModal = (tab = 'teacher') => {
     setAuthModalTab(tab);
     setIsAuthModalOpen(true);
+    warmUpBackend();
   };
 
   const closeAuthModal = () => {
@@ -351,12 +456,7 @@ export const AuthProvider = ({ children }) => {
       formData.append('resumen', optimisticProject.summary);
       formData.append('nota', parseFloat(String(optimisticProject.finalGrade || '6.5').replace(',', '.')) || 6.5);
       formData.append('area', optimisticProject.academicArea || 'Informática, Ciberseguridad y Telecomunicaciones');
-      formData.append(
-        'stack',
-        Array.isArray(optimisticProject.stack)
-          ? optimisticProject.stack.join(', ')
-          : String(optimisticProject.stack || 'General')
-      );
+      formData.append('stack', '');
       formData.append('estado', optimisticProject.status === 'Publicado' ? 'Público' : 'Oculto');
       if (rawFile) {
         formData.append('archivo', rawFile);
@@ -371,7 +471,13 @@ export const AuthProvider = ({ children }) => {
         const savedData = await resp.json();
         if (savedData?.project) {
           const normalizedSaved = normalizeProject(savedData.project);
-          setProjects(prev => prev.map(p => (p.id === tempId ? normalizedSaved : p)));
+          setProjects(prev => {
+            const next = prev.map(p => (p.id === tempId ? normalizedSaved : p));
+            try {
+              localStorage.setItem(PROJECTS_CACHE_KEY, JSON.stringify(next));
+            } catch (e) {}
+            return next;
+          });
           return normalizedSaved;
         }
       }
@@ -397,7 +503,7 @@ export const AuthProvider = ({ children }) => {
 
     if (targetProject) {
       try {
-        await fetch(`${API_BASE_URL}/api/projects/${encodeURIComponent(id)}`, {
+        await apiFetch(`/api/projects/${encodeURIComponent(id)}`, {
           method: 'PUT',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
@@ -413,7 +519,7 @@ export const AuthProvider = ({ children }) => {
   const deleteProject = async (id) => {
     setProjects(prev => prev.filter(p => p.id !== id));
     try {
-      await fetch(`${API_BASE_URL}/api/projects/${encodeURIComponent(id)}`, {
+      await apiFetch(`/api/projects/${encodeURIComponent(id)}`, {
         method: 'DELETE'
       });
     } catch (err) {
