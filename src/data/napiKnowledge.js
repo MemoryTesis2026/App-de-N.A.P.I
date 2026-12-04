@@ -1,21 +1,196 @@
+// Normalización robusta de texto para comparar títulos de proyectos (sin tildes, signos ni siglas con puntos)
+export const normalizeProjectText = (str) =>
+  String(str || '')
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    // Unir siglas con puntos como "N.A.P.I." -> "napi"
+    .replace(/\b([a-z])\.(?=[a-z]\b)/g, '$1')
+    .replace(/\b([a-z])\.(?=[a-z])/g, '$1')
+    .replace(/[^a-z0-9\s]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+
+const escapeRegex = (str) => str.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+const MINOR_CONNECTORS = new Set([
+  'el', 'la', 'los', 'las', 'un', 'una', 'unos', 'unas',
+  'de', 'del', 'al', 'en', 'con', 'por', 'para', 'sobre', 'mediante', 'a', 'y', 'e', 'o', 'u'
+]);
+
+/**
+ * Detecta si el usuario está preguntando explícitamente si un proyecto/tesis ya existe o está registrado.
+ */
+export const isExistenceQuery = (rawQuery) => {
+  const norm = normalizeProjectText(rawQuery);
+  if (!norm) return false;
+  return /\b(existe|existen|existia|registrado|registrada|archivado|archivada|indexado|indexada|subido|subida|guardado|guardada|catalogo|repositorio|base de datos|ya esta|ya hay|hay algun|hay alguna|se encuentra|tienen algun|tienen el proyecto|hicieron el proyecto|ya se hizo)\b/.test(
+    norm
+  );
+};
+
+/**
+ * Detecta si el mensaje proviene de una solicitud de explicación o resumen (ej. botón "Consultar NAPI" en la ficha)
+ * y NO de una consulta de existencia o validación de idea.
+ */
+export const isExplanationQuery = (rawQuery) => {
+  const norm = normalizeProjectText(rawQuery);
+  if (!norm || isExistenceQuery(rawQuery)) return false;
+  return /^(explicame|explica|resumen de|resume|de que trata|hablame de|cual es la innovacion|analiza la innovacion)\b/.test(
+    norm
+  );
+};
+
+/**
+ * Extrae el título candidato limpiando saludos y muletillas de preguntas ("¿Existe el proyecto X en el repositorio?").
+ */
+export const extractCandidateTitle = (rawQuery) => {
+  const raw = String(rawQuery || '').trim();
+  if (!raw) return '';
+
+  // 1. Si el usuario puso el nombre entre comillas dobles, simples o españolas («...»), priorizar ese fragmento si tiene longitud útil
+  const quotedMatch = raw.match(/["“”«'‘’]([^"“”»'‘’]{4,})["“”»'‘’]/);
+  if (quotedMatch && quotedMatch[1]) {
+    const normQuoted = normalizeProjectText(quotedMatch[1]);
+    if (normQuoted.length >= 4) {
+      return normQuoted;
+    }
+  }
+
+  // 2. Limpiar saludos y frases interrogativas comunes alrededor del nombre del proyecto
+  let cleaned = normalizeProjectText(raw);
+
+  const leadingPatterns = [
+    /^(hola|buenas|buenos dias|buenas tardes|buenas noches|oye|disculpa|estimado)\s+(napi\s*)?/,
+    /^napi\s+/,
+    /^(por favor\s+)?(me puedes decir|puedes decirme|quisiera saber|quiero saber|necesito saber|dime|indica|indicame|confirma|confirmame|verifica|verificame|busca|buscame|consulta|revisa|evalua|quiero evaluar la similitud de mi propuesta de tesis)\s+(si\s+)?/,
+    /^(si\s+)?(acaso\s+)?(ya\s+)?(existe|existen|existia|se encuentra|esta|hay|tienen|aparece)\s+/,
+    /^(registrado|registrada|archivado|archivada|indexado|indexada|subido|subida|guardado|guardada|en el repositorio|en el catalogo|en la base de datos|en inacap|en sede maipu)\s+/,
+    /^(algun|alguna|el|la|un|una|este|esta)?\s*(proyecto de titulo|proyecto|tesis|memoria|trabajo de titulo|propuesta)\s*(llamado|llamada|titulado|titulada|con el nombre|de nombre|que se llama|que se llame|denominado|denominada)?\s*/
+  ];
+
+  let prev = '';
+  while (cleaned && cleaned !== prev) {
+    prev = cleaned;
+    for (const pat of leadingPatterns) {
+      cleaned = cleaned.replace(pat, '').trim();
+    }
+  }
+
+  const trailingPatterns = [
+    /\s+(ya\s+)?(existe|existen|esta registrado|esta registrada|esta archivado|esta en el repositorio|esta en la base de datos|o no)\s*$/,
+    /\s+(en el repositorio|en el catalogo|en la base de datos|en supabase|en inacap|en sede maipu|de sede maipu|por favor|gracias)\s*$/
+  ];
+
+  prev = '';
+  while (cleaned && cleaned !== prev) {
+    prev = cleaned;
+    for (const pat of trailingPatterns) {
+      cleaned = cleaned.replace(pat, '').trim();
+    }
+  }
+
+  return cleaned;
+};
+
+/**
+ * Busca si el texto ingresado por el usuario contiene o coincide textualmente con un proyecto existente.
+ */
+export const findExactProjectMatch = (rawQuery, projects = []) => {
+  if (!rawQuery || !Array.isArray(projects) || projects.length === 0) return null;
+
+  const fullNorm = normalizeProjectText(rawQuery)
+    .replace(/^(hola|oye|buenas)\s+napi\b\s*/, '')
+    .trim();
+  const candidateNorm = extractCandidateTitle(rawQuery);
+
+  if (!fullNorm && !candidateNorm) return null;
+
+  const preparedProjects = projects
+    .filter((p) => p && (p.title || p.titulo || p.nombre))
+    .map((p) => {
+      const title = p.title || p.titulo || p.nombre || '';
+      const normTitle = normalizeProjectText(title);
+      const coreTokens = normTitle.split(' ').filter((w) => w.length > 1 && !MINOR_CONNECTORS.has(w));
+      return { project: p, normTitle, coreTokens };
+    })
+    .filter((item) => item.normTitle.length >= 3)
+    // Evaluar primero los títulos más largos y específicos para evitar colisiones parciales
+    .sort((a, b) => b.normTitle.length - a.normTitle.length);
+
+  // Pasada 1: Igualdad exacta con la consulta completa o el candidato limpio
+  for (const { project, normTitle } of preparedProjects) {
+    if (normTitle === fullNorm || (candidateNorm && normTitle === candidateNorm)) {
+      return project;
+    }
+  }
+
+  // Pasada 2: El título completo del proyecto aparece textualmente como frase completa dentro de la pregunta
+  for (const { project, normTitle } of preparedProjects) {
+    const wordCount = normTitle.split(' ').length;
+    if (wordCount >= 2 || normTitle.length >= 6) {
+      const phraseRegex = new RegExp(`(^|\\s)${escapeRegex(normTitle)}(\\s|$)`);
+      if (phraseRegex.test(fullNorm) || (candidateNorm && phraseRegex.test(candidateNorm))) {
+        return project;
+      }
+    }
+  }
+
+  // Pasada 3: Coincidencia textual completa de todas las palabras significativas del título (tolera omitir un "de"/"el")
+  if (candidateNorm) {
+    const candidateTokens = candidateNorm.split(' ').filter((w) => w.length > 1 && !MINOR_CONNECTORS.has(w));
+    if (candidateTokens.length >= 3) {
+      for (const { project, coreTokens } of preparedProjects) {
+        if (coreTokens.length >= 3 && Math.abs(coreTokens.length - candidateTokens.length) <= 1) {
+          const allProjectInCandidate = coreTokens.every((t) => candidateTokens.includes(t));
+          const allCandidateInProject = candidateTokens.every((t) => coreTokens.includes(t));
+          if (allProjectInCandidate && allCandidateInProject) {
+            return project;
+          }
+        }
+      }
+    }
+  }
+
+  return null;
+};
+
 // Motor de análisis de similitud semántica y base de conocimientos de NAPI
 export const analyzeThesisSimilarity = (inputTitle, inputSummary = '', inputTech = '', projects = []) => {
+  // 1. Verificar primero si corresponde exactamente a un proyecto ya existente en el repositorio
+  const exactProject = findExactProjectMatch(inputTitle, projects);
+  if (exactProject) {
+    return {
+      similarityScore: 100,
+      originalityScore: 0,
+      status: 'existing_project',
+      level: 'Proyecto Existente en Repositorio (100% Coincidencia)',
+      badgeColor: '#EF4444',
+      exactMatch: exactProject,
+      topMatch: { project: exactProject, similarity: 100, matchedTokens: [] },
+      matches: [{ project: exactProject, similarity: 100 }],
+      tips: [
+        `Sí, el proyecto "${exactProject.title}" (${exactProject.year}) YA EXISTE en el repositorio institucional de INACAP Sede Maipú.`,
+        `Carrera: ${exactProject.career || 'INACAP Sede Maipú'} · Autores: ${Array.isArray(exactProject.authors) ? exactProject.authors.join(', ') : exactProject.authors || 'Estudiante INACAP'}.`,
+        'Al estar ya registrado, debes plantear un título y alcance distintos o enfocar la solución en otra problemática.'
+      ]
+    };
+  }
+
   const clean = (str) =>
-    (str || '')
-      .toLowerCase()
-      .normalize('NFD')
-      .replace(/[\u0300-\u036f]/g, '')
-      .replace(/[^a-z0-9\s]/g, ' ')
+    normalizeProjectText(str)
       .split(/\s+/)
       .filter((w) => w.length > 2);
 
   const stopWords = new Set([
     'para', 'como', 'sobre', 'este', 'esta', 'estos', 'estas', 'sistema', 'plataforma', 
     'aplicacion', 'desarrollo', 'implementacion', 'diseno', 'proyecto', 'tesis', 'titulo',
-    'sede', 'maipu', 'inacap', 'chile', 'mediante', 'traves', 'usando', 'utilizando', 'con'
+    'sede', 'maipu', 'inacap', 'chile', 'mediante', 'traves', 'usando', 'utilizando', 'con',
+    'existe', 'existen', 'repositorio', 'registrado', 'catalogo', 'saber', 'quiero'
   ]);
 
-  const inputWords = clean(`${inputTitle} ${inputSummary} ${inputTech}`).filter((w) => !stopWords.has(w));
+  const cleanedCandidate = extractCandidateTitle(inputTitle) || inputTitle;
+  const inputWords = clean(`${cleanedCandidate} ${inputSummary} ${inputTech}`).filter((w) => !stopWords.has(w));
 
   if (inputWords.length === 0) {
     return {

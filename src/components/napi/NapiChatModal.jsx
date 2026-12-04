@@ -1,8 +1,15 @@
 import React, { useState, useEffect, useRef, useCallback } from 'react';
-import { useAuth, API_BASE_URL } from '../../context/AuthContext';
+import { useAuth, API_BASE_URL, normalizeProject } from '../../context/AuthContext';
 import { apiFetch } from '../../utils/apiClient';
 import { useTheme } from '../../context/ThemeContext';
-import { analyzeThesisSimilarity, QUICK_PROMPTS } from '../../data/napiKnowledge';
+import {
+  analyzeThesisSimilarity,
+  findExactProjectMatch,
+  isExistenceQuery,
+  isExplanationQuery,
+  extractCandidateTitle,
+  QUICK_PROMPTS
+} from '../../data/napiKnowledge';
 import napiLogo from '../../assets/napi-logo.png';
 import {
   Bot,
@@ -50,6 +57,43 @@ const getDefaultGreeting = (user) => {
   };
 };
 
+const buildExistingProjectReply = (exactProject) => {
+  const authorsLabel = Array.isArray(exactProject.authors)
+    ? exactProject.authors.join(', ')
+    : String(exactProject.authors || 'Estudiante INACAP');
+
+  const summarySnippet = exactProject.summary
+    ? `\n📝 Resumen: ${exactProject.summary}`
+    : '';
+
+  const text =
+    `✅ Sí, el proyecto "${exactProject.title}" YA EXISTE en el repositorio institucional de INACAP Sede Maipú.\n\n` +
+    `📌 Título registrado: ${exactProject.title}\n` +
+    `🎓 Carrera: ${exactProject.career || 'INACAP Sede Maipú'}\n` +
+    `📅 Año: ${exactProject.year || '2025'}\n` +
+    `👤 Autores: ${authorsLabel}` +
+    `${summarySnippet}\n\n` +
+    `Al encontrarse ya registrado en el catálogo oficial, no puede inscribirse con el mismo título ni alcance. Te recomendamos diferenciar la problemática, el sector productivo o la arquitectura tecnológica.`;
+
+  return {
+    id: `napi-${Date.now() + 1}`,
+    sender: 'napi',
+    text,
+    analysis: {
+      originalityScore: 0,
+      similarityScore: 100,
+      level: 'Proyecto Existente en Repositorio (100% Coincidencia)',
+      matches: [
+        {
+          project: exactProject,
+          similarity: 100
+        }
+      ]
+    },
+    ts: 'Ahora'
+  };
+};
+
 export const NapiChatModal = () => {
   const {
     user,
@@ -58,6 +102,7 @@ export const NapiChatModal = () => {
     napiInitialPrompt,
     openNapi,
     projects,
+    syncProjects,
     openProjectDetail
   } = useAuth();
   const { theme } = useTheme();
@@ -422,6 +467,11 @@ export const NapiChatModal = () => {
           content: m.text
         }));
 
+      // Si el usuario primero escribió el título en el turno anterior y ahora pregunta "¿existe?"
+      const lastUserMessage = [...messages]
+        .reverse()
+        .find((m) => m.sender === 'user' && m.text);
+
       setMessages((prev) => [...prev, userMessageObj]);
       if (typeof overrideText !== 'string') {
         setInput('');
@@ -430,6 +480,65 @@ export const NapiChatModal = () => {
 
       // Persistir consulta del usuario en Supabase
       persistMessage('user', q, {});
+
+      const askingExistence = isExistenceQuery(q);
+      const askingExplanation = isExplanationQuery(q);
+      const candidateFromQuery = extractCandidateTitle(q);
+      const followUpTarget =
+        askingExistence && candidateFromQuery.length < 4 && lastUserMessage?.text
+          ? lastUserMessage.text
+          : null;
+
+      // 1. Verificar coincidencia textual contra los proyectos ya cargados en memoria
+      let exactProject = !askingExplanation
+        ? findExactProjectMatch(q, projects) ||
+          (followUpTarget ? findExactProjectMatch(followUpTarget, projects) : null)
+        : null;
+
+      // 2. Si no apareció en caché local y pregunta si existe (o aún no hay proyectos cargados),
+      //    consultar en vivo GET /api/projects para detectar proyectos recién subidos en la web
+      let activeCatalog = projects;
+      if (!exactProject && !askingExplanation && (askingExistence || projects.length === 0)) {
+        try {
+          const freshRes = await apiFetch('/api/projects', {
+            method: 'GET',
+            connectTimeout: 5000,
+            timeoutMs: 12000
+          });
+          if (freshRes.ok) {
+            const freshJson = await freshRes.json();
+            const rawRemote = Array.isArray(freshJson?.projects)
+              ? freshJson.projects
+              : Array.isArray(freshJson)
+                ? freshJson
+                : [];
+            const normalizedRemote = rawRemote
+              .filter((sp) => sp && (sp.titulo || sp.title || sp.nombre))
+              .map((sp, idx) => normalizeProject(sp, idx));
+
+            if (normalizedRemote.length > 0) {
+              activeCatalog = normalizedRemote;
+              exactProject =
+                findExactProjectMatch(q, normalizedRemote) ||
+                (followUpTarget ? findExactProjectMatch(followUpTarget, normalizedRemote) : null);
+              if (syncProjects) {
+                syncProjects({ force: true }).catch(() => {});
+              }
+            }
+          }
+        } catch (err) {
+          // Continuar con el flujo habitual si la red falla temporalmente
+        }
+      }
+
+      // 3. Si el proyecto existe textualmente en el repositorio oficial, confirmarlo de inmediato
+      if (exactProject) {
+        const exactReply = buildExistingProjectReply(exactProject);
+        setMessages((prev) => [...prev, exactReply]);
+        setTyping(false);
+        persistMessage('napi', exactReply.text, { analysis: exactReply.analysis });
+        return;
+      }
 
       const requestAnalyze = async () => {
         try {
@@ -440,7 +549,8 @@ export const NapiChatModal = () => {
               query: q,
               carrera: user?.career || null,
               history: historyForApi
-            })
+            }),
+            timeoutMs: 30000
           });
           if (!res.ok) return null;
           const data = await res.json();
@@ -463,16 +573,16 @@ export const NapiChatModal = () => {
       if (data && data.analisis) {
         const topSim = Math.round(Number(data.top_similitud || 0));
         const originalityScore = Math.max(0, Math.min(100, 100 - topSim));
-        const hasMatches = Array.isArray(data.similares) && data.similares.length > 0 && historyForApi.length === 0;
+        const hasMatches = Array.isArray(data.similares) && data.similares.length > 0;
 
-        let analysisCard = null;
+        let matches = [];
         if (hasMatches) {
-          const matches = data.similares.slice(0, 3).map((sim) => {
+          matches = data.similares.slice(0, 3).map((sim) => {
             const simPct = Math.round(
               sim.porcentaje_similitud ?? (sim.similitud ? sim.similitud * 100 : topSim)
             );
             const matchedProject =
-              projects.find(
+              activeCatalog.find(
                 (p) =>
                   String(p.id) === String(sim.id) ||
                   p.title?.toLowerCase() === String(sim.titulo || '').toLowerCase()
@@ -497,43 +607,84 @@ export const NapiChatModal = () => {
               similarity: simPct
             };
           });
-
-          analysisCard = {
-            originalityScore,
-            similarityScore: topSim,
-            level:
-              data.nivel_riesgo === 'ALTO'
-                ? 'Alta Similitud con Tesis Previas'
-                : data.nivel_riesgo === 'MEDIO'
-                  ? 'Similitud Moderada (Requiere Diferenciación)'
-                  : 'Alta Originalidad en Sede Maipú',
-            matches
-          };
         }
 
-        replyObj = {
-          id: `napi-${Date.now() + 1}`,
-          sender: 'napi',
-          text: data.analisis,
-          analysis: analysisCard,
-          ts: 'Ahora'
-        };
+        // Verificar también si alguno de los similares devueltos por /api/analyze coincide textualmente
+        const exactFromAnalyze = !askingExplanation
+          ? findExactProjectMatch(
+              q,
+              matches.map((m) => m.project)
+            ) ||
+            (followUpTarget
+              ? findExactProjectMatch(
+                  followUpTarget,
+                  matches.map((m) => m.project)
+                )
+              : null)
+          : null;
+
+        if (exactFromAnalyze) {
+          replyObj = buildExistingProjectReply(exactFromAnalyze);
+        } else {
+          let analysisCard = null;
+          if (matches.length > 0 && (historyForApi.length === 0 || askingExistence || topSim >= 30)) {
+            analysisCard = {
+              originalityScore,
+              similarityScore: topSim,
+              level:
+                data.nivel_riesgo === 'ALTO'
+                  ? 'Alta Similitud con Tesis Previas'
+                  : data.nivel_riesgo === 'MEDIO'
+                    ? 'Similitud Moderada (Requiere Diferenciación)'
+                    : 'Alta Originalidad en Sede Maipú',
+              matches
+            };
+          }
+
+          let finalText = data.analisis;
+          if (
+            askingExistence &&
+            candidateFromQuery.length >= 3 &&
+            !/^(si\b|sí\b|no existe|actualmente no existe)/i.test(finalText.trim())
+          ) {
+            finalText =
+              topSim >= 45 && matches.length > 0
+                ? `ℹ️ No existe un proyecto registrado con ese nombre exacto en el repositorio de Sede Maipú, pero sí se encontraron proyectos similares (${topSim}% de similitud):\n\n${finalText}`
+                : `❌ No existe ningún proyecto registrado con ese nombre exacto en el repositorio institucional de INACAP Sede Maipú.\n\n${finalText}`;
+          }
+
+          replyObj = {
+            id: `napi-${Date.now() + 1}`,
+            sender: 'napi',
+            text: finalText,
+            analysis: analysisCard,
+            ts: 'Ahora'
+          };
+        }
       } else {
         // Respaldo local si no hay conexión a internet
-        const fallback = analyzeThesisSimilarity(q, '', '', projects);
-        const fallbackText = `${fallback.level}.\n\n• ${fallback.tips.join('\n• ')}`;
-        replyObj = {
-          id: `napi-${Date.now() + 1}`,
-          sender: 'napi',
-          text: fallbackText,
-          analysis: {
-            originalityScore: fallback.originalityScore,
-            similarityScore: fallback.similarityScore,
-            level: fallback.level,
-            matches: fallback.matches || []
-          },
-          ts: 'Ahora'
-        };
+        const fallback = analyzeThesisSimilarity(followUpTarget || q, '', '', activeCatalog);
+        if (fallback.exactMatch) {
+          replyObj = buildExistingProjectReply(fallback.exactMatch);
+        } else {
+          const prefix =
+            askingExistence && candidateFromQuery.length >= 3
+              ? '❌ No existe un proyecto registrado con ese nombre exacto en el repositorio sincronizado.\n\n'
+              : '';
+          const fallbackText = `${prefix}${fallback.level}.\n\n• ${fallback.tips.join('\n• ')}`;
+          replyObj = {
+            id: `napi-${Date.now() + 1}`,
+            sender: 'napi',
+            text: fallbackText,
+            analysis: {
+              originalityScore: fallback.originalityScore,
+              similarityScore: fallback.similarityScore,
+              level: fallback.level,
+              matches: fallback.matches || []
+            },
+            ts: 'Ahora'
+          };
+        }
       }
 
       setMessages((prev) => [...prev, replyObj]);
@@ -542,7 +693,7 @@ export const NapiChatModal = () => {
       // Persistir respuesta de NAPI en Supabase
       persistMessage('napi', replyObj.text, replyObj.analysis ? { analysis: replyObj.analysis } : {});
     },
-    [input, typing, messages, user, projects, persistMessage]
+    [input, typing, messages, user, projects, syncProjects, persistMessage]
   );
 
   // Ejecutar prompt inicial cuando se abre desde otro botón (ej. "Consultar NAPI")
@@ -739,7 +890,10 @@ export const NapiChatModal = () => {
                       {msg.analysis.matches?.length > 0 && (
                         <div className="space-y-1">
                           <p className="text-[9px] font-bold flex items-center gap-1 text-slate-400">
-                            <TrendingUp className="w-3 h-3 text-blue-500" /> Proyectos similares en Supabase:
+                            <TrendingUp className="w-3 h-3 text-blue-500" />{' '}
+                            {msg.analysis.similarityScore === 100
+                              ? 'Proyecto existente en Supabase:'
+                              : 'Proyectos similares en Supabase:'}
                           </p>
                           {msg.analysis.matches.slice(0, 3).map((m, i) => (
                             <div
